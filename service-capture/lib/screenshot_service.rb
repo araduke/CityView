@@ -9,6 +9,14 @@ require_relative "errors"
 
 module ServiceCapture
   class ScreenshotService
+    ZOOM_FACTORS = {
+      "one_eighth" => 0,
+      "quarter" => 1,
+      "half" => 3,
+      "normal" => 6,
+      "double" => 9,
+    }.freeze
+
     def initialize(storage_client:, worker_pool:, capture_lock:,
                    scrot_settle:, scrot_timeout:, crop_timeout:, upload_timeout:,
                    game_manager:)
@@ -32,38 +40,11 @@ module ServiceCapture
 
       puts "[capture] request_id=#{screenshot_id} stage=start"
 
-      # === Critical Section: Game操作 + scrot起動 ===
-      # このロックは次のリクエストが画面を変更するのを防ぐ
-      # scrotがフレームバッファを読み取るまで保持する必要がある
-      scrot_future = nil
-      lock_start = Time.now
-
-      @capture_lock.synchronize do
-        # ゲーム操作
-        game_op_start = Time.now
-        perform_game_operations(config)
-        puts "[capture] request_id=#{screenshot_id} stage=game_operation duration=#{((Time.now - game_op_start) * 1000).round}ms"
-
-        # 画面再描画待ち
-        sleep config.capture_redraw_wait_seconds
-
-        # scrot起動(非同期)
-        scrot_start = Time.now
-        scrot_future = async_scrot(raw_path)
-        puts "[capture] request_id=#{screenshot_id} stage=scrot_started duration=#{((Time.now - scrot_start) * 1000).round}ms"
-
-        # scrotがフレームバッファを読み取るまで待つ
-        sleep @scrot_settle
-
-        puts "[capture] request_id=#{screenshot_id} stage=lock_released duration=#{((Time.now - lock_start) * 1000).round}ms"
+      if @game_manager.mcp?
+        capture_with_mcp!(config, raw_path, screenshot_id)
+      else
+        capture_with_x11!(config, raw_path, screenshot_id)
       end
-      # === End of Critical Section ===
-
-      # ここからはロック不要(画面は変更されても良い)
-      # scrot圧縮完了待ち
-      scrot_wait_start = Time.now
-      wait_for_scrot(scrot_future, screenshot_id)
-      puts "[capture] request_id=#{screenshot_id} stage=scrot_complete duration=#{((Time.now - scrot_wait_start) * 1000).round}ms"
 
       # crop実行(非同期)
       crop_start = Time.now
@@ -93,6 +74,69 @@ module ServiceCapture
     end
 
     private
+
+    def capture_with_mcp!(config, raw_path, request_id)
+      png_data = nil
+      lock_start = Time.now
+
+      @capture_lock.synchronize do
+        game_op_start = Time.now
+        perform_mcp_game_operations(config)
+        puts "[capture] request_id=#{request_id} stage=mcp_game_operation duration=#{((Time.now - game_op_start) * 1000).round}ms"
+
+        sleep config.capture_redraw_wait_seconds
+
+        capture_start = Time.now
+        png_data = @game_manager.mcp_client.capture_screen!
+        puts "[capture] request_id=#{request_id} stage=mcp_capture_complete duration=#{((Time.now - capture_start) * 1000).round}ms"
+        puts "[capture] request_id=#{request_id} stage=lock_released duration=#{((Time.now - lock_start) * 1000).round}ms"
+      end
+
+      File.binwrite(raw_path, png_data)
+    end
+
+    def capture_with_x11!(config, raw_path, request_id)
+      scrot_future = nil
+      lock_start = Time.now
+
+      @capture_lock.synchronize do
+        game_op_start = Time.now
+        perform_game_operations(config)
+        puts "[capture] request_id=#{request_id} stage=game_operation duration=#{((Time.now - game_op_start) * 1000).round}ms"
+
+        sleep config.capture_redraw_wait_seconds
+
+        scrot_start = Time.now
+        scrot_future = async_scrot(raw_path)
+        puts "[capture] request_id=#{request_id} stage=scrot_started duration=#{((Time.now - scrot_start) * 1000).round}ms"
+
+        sleep @scrot_settle
+        puts "[capture] request_id=#{request_id} stage=lock_released duration=#{((Time.now - lock_start) * 1000).round}ms"
+      end
+
+      scrot_wait_start = Time.now
+      wait_for_scrot(scrot_future, request_id)
+      puts "[capture] request_id=#{request_id} stage=scrot_complete duration=#{((Time.now - scrot_wait_start) * 1000).round}ms"
+    end
+
+    def perform_mcp_game_operations(config)
+      zoom_factor = ZOOM_FACTORS.fetch(config.zoom_level)
+      result = @game_manager.mcp_client.run_squirrel!(<<~SQUIRREL)
+        gui.close_all_windows();
+        gui.set_zoom(#{zoom_factor});
+        if (!gui.jump(coord(#{config.x}, #{config.y}))) {
+          return "move_failed";
+        }
+        return "ok";
+      SQUIRREL
+
+      unless result == "ok"
+        raise ServiceCapture::Errors::McpError,
+          "MCP camera operation failed for x=#{config.x}, y=#{config.y}"
+      end
+
+      @game_manager.set_zoom_level(config.zoom_level)
+    end
 
     def perform_game_operations(config)
       puts "[game_ops] move to center"
@@ -178,11 +222,8 @@ module ServiceCapture
     end
 
     def zoom!(level, redraw_wait)
-      zoom_levels = ["one_eighth", "quarter", nil, "half", nil, nil, "normal", nil, nil, "double"] # ゲーム内でのズームレベル対応
-      current_index = zoom_levels.index(@game_manager.current_zoom_level)
-      target_index = zoom_levels.index(level)
-      raise "invalid current zoom level #{@game_manager.current_zoom_level}" if current_index.nil?
-      raise "invalid target zoom level #{level}" if target_index.nil?
+      current_index = ZOOM_FACTORS.fetch(@game_manager.current_zoom_level)
+      target_index = ZOOM_FACTORS.fetch(level)
       puts "[zoom] from #{@game_manager.current_zoom_level}(#{current_index}) to #{level}(#{target_index})"
       if target_index < current_index
         (current_index - target_index).times { @game_manager.x11_controller.zoom_out; sleep redraw_wait }
