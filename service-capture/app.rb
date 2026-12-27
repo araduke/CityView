@@ -8,6 +8,7 @@ require "concurrent"
 
 require_relative "lib/capture_config"
 require_relative "lib/game_process_manager"
+require_relative "lib/mcp_client"
 require_relative "lib/screenshot_service"
 require_relative "lib/storage_client"
 require_relative "lib/image_processor"
@@ -54,6 +55,9 @@ module ServiceCapture
       boot_poll_interval_seconds: ENV.fetch("GAME_BOOT_POLL_INTERVAL_SECONDS", "2").to_i,
       boot_check_x: ENV.fetch("GAME_BOOT_CHECK_X", "256").to_i,
       boot_check_y: ENV.fetch("GAME_BOOT_CHECK_Y", "256").to_i,
+      capture_backend: ENV.fetch("CAPTURE_BACKEND", "auto"),
+      mcp_port: ENV.fetch("SIMUTRANS_MCP_PORT", "13354").to_i,
+      mcp_timeout: ENV.fetch("MCP_REQUEST_TIMEOUT_SECONDS", "30").to_f,
     )
 
     # Worker pool for parallel screenshot processing
@@ -149,6 +153,9 @@ module ServiceCapture
     rescue ServiceCapture::Errors::GameBootTimeout => e
       warn "[/capture] game_boot_timeout msg=#{e.message}"
       halt 503, json(error: "game_boot_timeout", message: e.message)
+    rescue ServiceCapture::Errors::McpError => e
+      warn "[/capture] mcp_error msg=#{e.message}"
+      halt 503, json(error: "mcp_error", message: e.message)
     rescue ServiceCapture::Errors::CommandFailed => e
       warn "[/capture] command_failed msg=#{e.message}"
       halt 500, json(error: "command_failed", message: e.message)

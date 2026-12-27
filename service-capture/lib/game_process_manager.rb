@@ -4,27 +4,38 @@ require "fileutils"
 require "time"
 require_relative "errors"
 require_relative "command_runner"
+require_relative "mcp_client"
 require_relative "x11_controller"
 
 module ServiceCapture
   class GameProcessManager
-    attr_reader :current_zoom_level, :x11_controller
+    VALID_CAPTURE_BACKENDS = %w[auto mcp x11].freeze
+
+    attr_reader :current_capture_backend, :current_zoom_level, :mcp_client, :x11_controller
 
     def initialize(display:, ttl_seconds:, boot_timeout_seconds:, boot_poll_interval_seconds:,
-                   boot_check_x:, boot_check_y:)
+                   boot_check_x:, boot_check_y:, capture_backend:, mcp_port:, mcp_timeout:)
       @display = display
       @ttl_seconds = ttl_seconds
       @boot_timeout_seconds = boot_timeout_seconds
       @boot_poll_interval_seconds = boot_poll_interval_seconds
       @boot_check_x = boot_check_x
       @boot_check_y = boot_check_y
+      @capture_backend = capture_backend.to_s
+      @mcp_port = mcp_port.to_i
+      @mcp_client = ServiceCapture::McpClient.new(port: @mcp_port, timeout: mcp_timeout)
 
       @xvfb_pid = nil
       @game_pid = nil
       @current_config = nil
+      @current_capture_backend = nil
       @current_zoom_level = "normal"
       @last_used_at = nil
       @x11_controller = nil
+
+      unless VALID_CAPTURE_BACKENDS.include?(@capture_backend)
+        raise ArgumentError, "CAPTURE_BACKEND must be one of: #{VALID_CAPTURE_BACKENDS.join(", ")}"
+      end
 
       FileUtils.mkdir_p("/tmp/service-capture")
     end
@@ -69,6 +80,10 @@ module ServiceCapture
       @current_zoom_level = level
     end
 
+    def mcp?
+      @current_capture_backend == "mcp"
+    end
+
     private
 
     def start(config)
@@ -90,7 +105,51 @@ module ServiceCapture
         )
       end
 
-      # 3. Start game process
+      # 3. Start game process with the selected capture backend.
+      begin
+        if @capture_backend == "x11"
+          start_x11(config)
+        else
+          start_with_mcp(config)
+        end
+      rescue ServiceCapture::Errors::McpError => e
+        if @capture_backend == "auto"
+          warn "MCP capture unavailable; falling back to X11: #{e.message}"
+          stop_game
+          start_x11(config)
+        else
+          stop
+          raise
+        end
+      rescue
+        stop
+        raise
+      end
+
+      puts "Game ready. Capture backend=#{@current_capture_backend}."
+    end
+
+    def start_with_mcp(config)
+      spawn_game(config, enable_mcp: true)
+      @current_capture_backend = "mcp"
+      wait_for_mcp_ready!
+      stabilize_mcp_display!
+    end
+
+    def start_x11(config)
+      spawn_game(config, enable_mcp: false)
+      @current_capture_backend = "x11"
+      wait_for_boot!
+      puts "Game booted. Ensuring building display..."
+      wait_for_building_display!
+      puts "Clear Window in game..."
+      @x11_controller.clear_window
+
+      puts "Verify that screen navigation works correctly"
+      wait_for_move_completion!
+    end
+
+    def spawn_game(config, enable_mcp:)
       args = [
         config.executable_path,
         "-objects",
@@ -101,6 +160,7 @@ module ServiceCapture
         "-fullscreen",
         "-singleuser",
       ]
+      args.concat(["-mcp-port", @mcp_port.to_s]) if enable_mcp
 
       env = {
         "DISPLAY" => @display
@@ -127,23 +187,7 @@ module ServiceCapture
       @current_zoom_level = "normal"
       touch
 
-      puts "Spawned game process PID=#{@game_pid} for save='#{config.save_data_name}' resolution=#{config.capture_width}x#{config.capture_height}"
-      puts "Waiting for game boot..."
-
-      # Try to bring it to a stable state: wait until not-black at boot check position
-      wait_for_boot!
-
-      puts "Game booted. Ensuring building display..."
-      wait_for_building_display!
-
-      puts "Clear Window in game..."
-      @x11_controller.clear_window
-
-      # 5秒待ったとしてもうまく画面移動が出来ていないケースが頻発しているため、試しに(0,0)に移動して移動ができることを確認してから撮影を始める
-      puts "Verify that screen navigation works correctly"
-      wait_for_move_completion!
-
-      puts "Game ready."
+      puts "Spawned game process PID=#{@game_pid} for save='#{config.save_data_name}' resolution=#{config.capture_width}x#{config.capture_height} mcp=#{enable_mcp}"
     end
 
     def stop
@@ -155,6 +199,7 @@ module ServiceCapture
       stop_xvfb
 
       @current_config = nil
+      @current_capture_backend = nil
       @current_zoom_level = "normal"
       @last_used_at = nil
       @x11_controller = nil
@@ -174,6 +219,47 @@ module ServiceCapture
       ensure
         @game_pid = nil
       end
+    end
+
+    def wait_for_mcp_ready!
+      deadline = Time.now + @boot_timeout_seconds
+      last_error = nil
+
+      while Time.now < deadline
+        unless running?
+          raise ServiceCapture::Errors::McpError, "Simutrans exited before MCP became ready"
+        end
+
+        begin
+          @mcp_client.initialize_session!
+          @mcp_client.run_squirrel!('return "ready";')
+          return
+        rescue ServiceCapture::Errors::McpError => e
+          last_error = e
+        end
+
+        sleep @boot_poll_interval_seconds
+      end
+
+      raise ServiceCapture::Errors::McpError,
+        "MCP startup timed out: #{last_error&.message || "no response"}"
+    end
+
+    def stabilize_mcp_display!
+      @mcp_client.run_squirrel!(<<~SQUIRREL)
+        gui.close_all_windows();
+        if (debug.is_paused()) {
+          debug.pause();
+        }
+        return "ready";
+      SQUIRREL
+      sleep 0.5
+      @mcp_client.run_squirrel!(<<~SQUIRREL)
+        if (!debug.is_paused()) {
+          debug.pause();
+        }
+        return "paused";
+      SQUIRREL
     end
 
     def spawn_xvfb(width, height)
