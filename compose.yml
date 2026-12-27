@@ -165,8 +165,11 @@ services:
       GAME_BOOT_POLL_INTERVAL_SECONDS: 5
       GAME_BOOT_CHECK_X: 256 # この座標が黒いかどうかで起動完了を判定する
       GAME_BOOT_CHECK_Y: 256
+      SDL_AUDIODRIVER: "dummy"
+      ALSA_CARD: "Dummy"
     volumes:
       - ./volume-bin:/app/bin
+      - ./asound.conf:/etc/asound.conf:ro
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:5000/health"]
       interval: 30s

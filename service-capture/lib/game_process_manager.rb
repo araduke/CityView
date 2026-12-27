@@ -182,6 +182,8 @@ module ServiceCapture
         "-pause",
         "-fullscreen",
         "-singleuser",
+        "-nomidi",
+        "-nosound",
       ]
       args.concat(["-mcp-port", @mcp_port.to_s]) if enable_mcp
 
