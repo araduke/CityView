@@ -107,16 +107,24 @@ module ServiceCapture
 
       # 3. Start game process with the selected capture backend.
       begin
-        if @capture_backend == "x11"
-          start_x11(config)
-        else
+        use_mcp = @capture_backend == "mcp" ||
+          (@capture_backend == "auto" && mcp_supported?(config))
+
+        if use_mcp
           start_with_mcp(config)
+        else
+          start_x11(config)
         end
       rescue ServiceCapture::Errors::McpError => e
         if @capture_backend == "auto"
           warn "MCP capture unavailable; falling back to X11: #{e.message}"
           stop_game
-          start_x11(config)
+          begin
+            start_x11(config)
+          rescue
+            stop
+            raise
+          end
         else
           stop
           raise
@@ -127,6 +135,21 @@ module ServiceCapture
       end
 
       puts "Game ready. Capture backend=#{@current_capture_backend}."
+    end
+
+    def mcp_supported?(config)
+      result = ServiceCapture::CommandRunner.run!(
+        [config.executable_path, "-help"],
+        env: { "DISPLAY" => @display },
+        chdir: "/app",
+        timeout: 10
+      )
+      supported = "#{result[:stdout]}#{result[:stderr]}".include?("-mcp-port")
+      puts "MCP capability detected=#{supported} for binary=#{config.binary_name}"
+      supported
+    rescue ServiceCapture::Errors::CommandFailed => e
+      warn "Could not inspect Simutrans MCP capability; using X11: #{e.message}"
+      false
     end
 
     def start_with_mcp(config)
