@@ -55,7 +55,10 @@ module ServiceCapture
       image = result.fetch("content", []).find { |item| item["type"] == "image" }
       raise ServiceCapture::Errors::McpError, "capture_screen returned no image content" unless image
 
-      Base64.strict_decode64(image.fetch("data"))
+      data = Base64.strict_decode64(image.fetch("data"))
+      raise ServiceCapture::Errors::McpError, "capture_screen returned an empty image" if data.empty?
+
+      data
     rescue KeyError, ArgumentError => e
       raise ServiceCapture::Errors::McpError, "invalid capture_screen image: #{e.message}"
     end
@@ -100,10 +103,13 @@ module ServiceCapture
           "MCP #{method} failed: #{response.dig("error", "message") || response["error"].inspect}"
       end
 
-      response.fetch("result")
+      result = response["result"]
+      raise ServiceCapture::Errors::McpError, "MCP #{method} response has no result" if result.nil?
+
+      result
     rescue Timeout::Error
       raise ServiceCapture::Errors::McpError, "MCP #{method} timed out after #{@timeout} seconds"
-    rescue Errno::ECONNREFUSED, Errno::EHOSTUNREACH, Errno::ENETUNREACH, SocketError, IOError => e
+    rescue SystemCallError, SocketError, IOError => e
       raise ServiceCapture::Errors::McpError, "MCP #{method} connection failed: #{e.message}"
     rescue JSON::ParserError => e
       raise ServiceCapture::Errors::McpError, "invalid MCP #{method} response: #{e.message}"
