@@ -38,6 +38,7 @@ module ServiceCapture
     end
 
     class GameBootTimeout < Base; end
+    class McpError < Base; end
     class StorageError < Base; end
     class MovingError < Base; end
   end
