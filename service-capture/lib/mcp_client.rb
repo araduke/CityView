@@ -9,10 +9,10 @@ require_relative "errors"
 
 module ServiceCapture
   class McpClient
-    DEFAULT_HOST = "127.0.0.1"
+    DEFAULT_HOSTS = ["127.0.0.1", "::1"].freeze
 
-    def initialize(port:, host: DEFAULT_HOST, timeout: 30)
-      @host = host
+    def initialize(port:, host: nil, timeout: 30)
+      @hosts = host ? [host] : DEFAULT_HOSTS
       @port = port.to_i
       @timeout = timeout.to_f
       @request_id = 0
@@ -83,7 +83,7 @@ module ServiceCapture
       }
 
       response_line = Timeout.timeout(@timeout) do
-        socket = TCPSocket.new(@host, @port)
+        socket = connect!
         begin
           socket.write("#{JSON.generate(request)}\n")
           socket.flush
@@ -117,6 +117,18 @@ module ServiceCapture
 
     def next_request_id
       @request_id += 1
+    end
+
+    def connect!
+      errors = []
+      @hosts.each do |host|
+        begin
+          return TCPSocket.new(host, @port)
+        rescue SystemCallError, SocketError => e
+          errors << "#{host}: #{e.message}"
+        end
+      end
+      raise ServiceCapture::Errors::McpError, "MCP connection failed: #{errors.join("; ")}"
     end
   end
 end
