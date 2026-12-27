@@ -9,12 +9,20 @@ require_relative "errors"
 
 module ServiceCapture
   class ScreenshotService
-    ZOOM_FACTORS = {
+    X11_ZOOM_STEPS = {
       "one_eighth" => 0,
       "quarter" => 1,
       "half" => 3,
       "normal" => 6,
       "double" => 9,
+    }.freeze
+
+    MCP_ZOOM_FACTORS = {
+      "one_eighth" => 9,
+      "quarter" => 8,
+      "half" => 6,
+      "normal" => 3,
+      "double" => 0,
     }.freeze
 
     def initialize(storage_client:, worker_pool:, capture_lock:,
@@ -120,7 +128,7 @@ module ServiceCapture
     end
 
     def perform_mcp_game_operations(config)
-      zoom_factor = ZOOM_FACTORS.fetch(config.zoom_level)
+      zoom_factor = MCP_ZOOM_FACTORS.fetch(config.zoom_level)
       result = @game_manager.mcp_client.run_squirrel!(<<~SQUIRREL)
         gui.close_all_windows();
         gui.set_zoom(#{zoom_factor});
@@ -222,8 +230,8 @@ module ServiceCapture
     end
 
     def zoom!(level, redraw_wait)
-      current_index = ZOOM_FACTORS.fetch(@game_manager.current_zoom_level)
-      target_index = ZOOM_FACTORS.fetch(level)
+      current_index = X11_ZOOM_STEPS.fetch(@game_manager.current_zoom_level)
+      target_index = X11_ZOOM_STEPS.fetch(level)
       puts "[zoom] from #{@game_manager.current_zoom_level}(#{current_index}) to #{level}(#{target_index})"
       if target_index < current_index
         (current_index - target_index).times { @game_manager.x11_controller.zoom_out; sleep redraw_wait }
