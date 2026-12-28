@@ -38,7 +38,8 @@ def tile_cut_g(params: CreateTilesParams, gx: int, gy: int, related_areas: list,
 
         # 各エリアのスクリーン座標範囲を事前計算
         area_screen_ranges = []
-        for area in related_areas:
+        # 同じ画像の重ね順をすべてのタイルグループで一致させる。
+        for area in sorted(related_areas, key=lambda area: (area['x'], area['y'])):
             ax, ay = area['x'], area['y']
             if (ax, ay) not in estimate_many_dict:
                 continue
