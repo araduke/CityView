@@ -5,7 +5,7 @@ import numpy as np
 MIN_OVERLAP_SIZE = 64
 MIN_PHASE_PEAK = 0.05
 MAX_SECOND_PEAK_RATIO = 0.8
-MIN_PIXEL_AGREEMENT = 0.99
+MIN_PIXEL_AGREEMENT = 1.0
 
 
 def overlap(reference, target, dx, dy):

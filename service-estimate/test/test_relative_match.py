@@ -35,6 +35,13 @@ class RelativeMatchTest(unittest.TestCase):
         target = np.roll(reference, 20, axis=1)
         self.assertIsNone(match_relative(reference, target, 0, 0, 5, 5))
 
+    def test_rejects_even_local_pixel_disagreement(self):
+        rng = np.random.default_rng(42)
+        reference = rng.integers(0, 256, (128, 128, 3), dtype=np.uint8)
+        target = reference.copy()
+        target[17, 18, 0] ^= 255
+        self.assertIsNone(match_relative(reference, target, 0, 0, 10, 10))
+
     def test_api_exposes_no_match_without_falling_back_to_hint(self):
         image = np.zeros((128, 128, 3), dtype=np.uint8)
         with patch('app.fetch_image', return_value=image):
