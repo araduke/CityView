@@ -1,7 +1,7 @@
 import requests
 from prefect import task
 from create_tiles.config import SERVICE_TILE_CUT_URL
-from create_tiles.utils import map_tile_to_screen_coord, parse_xy_str, check_exists, log, get_session, close_session
+from create_tiles.utils import map_tile_to_screen_coord, parse_xy_str, log, get_session, close_session
 from create_tiles.flow_params import CreateTilesParams
 
 @task(tags=["all", "tile-cut"], retries=5, retry_delay_seconds=20)
@@ -42,7 +42,7 @@ def tile_cut_g(params: CreateTilesParams, gx: int, gy: int, related_areas: list,
         for area in sorted(related_areas, key=lambda area: (area['x'], area['y'])):
             ax, ay = area['x'], area['y']
             if (ax, ay) not in estimate_many_dict:
-                continue
+                raise ValueError(f"Missing aligned coordinates for screenshot ({ax}, {ay})")
             estimated_coords = estimate_many_dict[(ax, ay)]
             screen_x = estimated_coords['x']
             screen_y = estimated_coords['y']
@@ -90,10 +90,6 @@ def tile_cut_g(params: CreateTilesParams, gx: int, gy: int, related_areas: list,
                     continue
                 
                 output_path = f"/images/rawtiles/{params.map_id}/{max_z}/{tx}/{ty}.png"
-                if check_exists(output_path, session=session):
-                    log(f"  Output already exists at {output_path}, skipping tile cut.")
-                    cut_tiles[f"z{max_z}_x{tx}_y{ty}"] = output_path
-                    continue
                 tile_cut(
                     params=params,
                     x=tx,

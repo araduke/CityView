@@ -4,7 +4,9 @@ from prefect import flow, task, get_client
 from prefect.concurrency.sync import concurrency
 from datetime import timedelta, datetime
 import math
+import requests
 from collections import defaultdict
+from itertools import combinations
 from typing import Annotated
 from pydantic import Field
 from create_tiles.capture_strategy import CaptureStrategy
@@ -23,7 +25,7 @@ from create_tiles.config import (
     CONCURRENCY_ALL,
 )
 from create_tiles.tasks.capture_g import capture_g
-from create_tiles.tasks.estimate_g import estimate_g
+from create_tiles.tasks.alignment import align_all, clear_derived_tiles, match_group
 from create_tiles.tasks.tile_cut_g import tile_cut_g
 from create_tiles.tasks.tile_merge_g import tile_merge_g
 from create_tiles.tasks.tile_compress_g import tile_compress_g
@@ -146,42 +148,47 @@ def create_tiles_main(params: CreateTilesParams):
     
     print(f"Total capture tasks: {len(capture_tasks)}")
 
-    # ---------- スクショ座標推定タスク ----------
-    estimate_tasks = {}
-    for group in areas_groups:
-        # capture_gの結果の複数のoutput_pathをestimate_gの外で分解することはできないので、関数に渡してから分解する必要がある
-        # なので、具体的なestimate関数の引数の組み立てはestimate_gで行う
-        # しかし、すべての情報を与えると依存関係が増えすぎるので、必要なものだけを渡す
-        needed_capture_tasks = []
-        needed_estimate_tasks = []
+    # ---------- 画像間の相対位置と全体の座標 ----------
+    coordinates = list(areas_to_group)
+    hints = {
+        coord: game_tile_to_screen_lefttop_coord(params, *coord)
+        for coord in coordinates
+    }
+    pairs_by_group = defaultdict(list)
+    for first, second in combinations(coordinates, 2):
+        ax, ay = hints[first]
+        bx, by = hints[second]
+        if (abs(ax - bx) >= params.capture.image_width or
+                abs(ay - by) >= params.capture.image_height):
+            continue
+        group = areas_to_group[first]
+        pairs_by_group[(group[0]['x'], group[0]['y'])].append((first, second))
 
-        gx = group[0]['x']
-        gy = group[0]['y']
-        # 同じエリアグループのcaptureタスクも必要
-        needed_capture_tasks.append(capture_tasks[f"capture_g_x{gx}_y{gy}"])
-
-        for area in group:
-            for comp in area['compare']:
-                belonging_group = areas_to_group[(comp['x'], comp['y'])]
-                gxb = belonging_group[0]['x']
-                gyb = belonging_group[0]['y']
-                needed_capture_tasks.append(capture_tasks[f"capture_g_x{gxb}_y{gyb}"])
-                if belonging_group[0]['area_id'] != group[0]['area_id']: # 自分自身のestimateは不要
-                    needed_estimate_tasks.append(estimate_tasks[f"estimate_g_x{gxb}_y{gyb}"])
-        # 重複を排除
-        needed_capture_tasks = list(set(needed_capture_tasks))
-        needed_estimate_tasks = list(set(needed_estimate_tasks))
-        task_id = f"estimate_g_x{gx}_y{gy}"
-        estimate_tasks[task_id] = estimate_g.with_options(
-            name=task_id,
-        ).submit(
+    match_tasks = {}
+    for (gx, gy), pairs in pairs_by_group.items():
+        group_ids = set()
+        for first, second in pairs:
+            for coord in (first, second):
+                group = areas_to_group[coord]
+                group_ids.add((group[0]['x'], group[0]['y']))
+        task_id = f"match_g_x{gx}_y{gy}"
+        match_tasks[task_id] = match_group.with_options(name=task_id).submit(
             params=params,
-            group=group, # estimate用のグループの情報をそのまま渡す
-            capture_results=needed_capture_tasks,
-            estimate_results=needed_estimate_tasks,
+            pairs=pairs,
+            capture_results=[
+                capture_tasks[f"capture_g_x{x}_y{y}"]
+                for x, y in sorted(group_ids)
+            ],
         )
 
-    print(f"Total estimate tasks: {len(estimate_tasks)}")
+    print(f"Total matching tasks: {len(match_tasks)}")
+    aligned_coords = align_all.submit(
+        params=params,
+        capture_results=list(capture_tasks.values()),
+        edge_results=list(match_tasks.values()),
+    ).result()
+    with requests.Session() as session:
+        clear_derived_tiles(params.map_id, session)
 
     # ---------- 最大ズームタイル切り出しタスク ----------
     # タイル数が多いので、tile_group_size x tile_group_sizeごとにまとめて処理する
@@ -199,9 +206,9 @@ def create_tiles_main(params: CreateTilesParams):
     for group in areas_groups:
         for area in group:
             # areaのx, y座標はゲーム内タイル座標
-            screen_coord = game_tile_to_screen_lefttop_coord(params, area['x'], area['y'])
-            screen_x = screen_coord[0]
-            screen_y = screen_coord[1]
+            screen_coord = aligned_coords[f"x{area['x']}_y{area['y']}"]
+            screen_x = screen_coord['x']
+            screen_y = screen_coord['y']
             # 念のためもうちょっと余裕を持たせてキャプチャ範囲を計算
             capture_x_min = screen_x - params.capture.margin_width
             capture_y_min = screen_y - params.capture.margin_height
@@ -285,7 +292,7 @@ def create_tiles_main(params: CreateTilesParams):
         # なので、具体的なtile_cut関数の引数の組み立てはtile_cut_gで行う
         # しかし、すべての情報を与えると依存関係が増えすぎるので、必要なものだけを渡す
         needed_capture_tasks = []
-        needed_estimate_tasks = []
+        needed_estimates = {}
         
         # このグループに関連するエリアの座標リストを作成
         related_areas = []
@@ -296,13 +303,13 @@ def create_tiles_main(params: CreateTilesParams):
             
             # 依存タスクの登録
             needed_capture_tasks.append(capture_tasks[f"capture_g_x{gxb}_y{gyb}"])
-            needed_estimate_tasks.append(estimate_tasks[f"estimate_g_x{gxb}_y{gyb}"])
+            key = f"x{ax}_y{ay}"
+            needed_estimates[key] = aligned_coords[key]
             
             related_areas.append({"x": ax, "y": ay})
         
         # 重複を排除
         needed_capture_tasks = list(set(needed_capture_tasks))
-        needed_estimate_tasks = list(set(needed_estimate_tasks))
 
         task_id = f"tile_cut_g_z{max_z}_gx{gx}_gy{gy}"
         tile_cut_tasks[task_id] = tile_cut_g.with_options(
@@ -313,7 +320,7 @@ def create_tiles_main(params: CreateTilesParams):
             gy=gy,
             related_areas=related_areas,
             capture_results=needed_capture_tasks,
-            estimate_results=needed_estimate_tasks,
+            estimate_results=[needed_estimates],
         )
 
     print(f"Total tile cut group tasks: {len(tile_cut_tasks)}")
@@ -449,7 +456,7 @@ def create_tiles_main(params: CreateTilesParams):
     # ---------- フロー完了 ----------
     for task_dict, task_name in [
         (capture_tasks, "Capture"),
-        (estimate_tasks, "Estimate"),
+        (match_tasks, "Estimate"),
         (tile_cut_tasks, "Tile Cut"),
         (tile_merge_tasks, "Tile Merge"),
         (tile_compress_tasks, "Tile Compress"),
@@ -457,5 +464,5 @@ def create_tiles_main(params: CreateTilesParams):
     ]:
         print(f"Waiting for {task_name} tasks to complete...")
         for task in task_dict.values():
-            task.wait()
+            task.result()
     print("All tasks completed successfully.")

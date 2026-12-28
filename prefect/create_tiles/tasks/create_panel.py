@@ -33,10 +33,7 @@ def create_panel(params: CreateTilesParams, z: int, resolution: dict, tile_resul
                     "y": cy,
                 })
         output_path = f"/images/panels/{params.map_id}/panel_{resolution['id']}_x{resolution['width']}_y{resolution['height']}.png"
-        if check_exists(output_path, session=session):
-            log(f"  Output already exists at {output_path}, skipping panel creation.")
-            return output_path
-        
+        already_exists = check_exists(output_path, session=session)
         url = f"{SERVICE_CREATE_PANEL_URL}/create_panel"
         map_scale = 2 ** (params.max_z - z)
         map_size = {
@@ -67,6 +64,8 @@ def create_panel(params: CreateTilesParams, z: int, resolution: dict, tile_resul
         log("payload:", payload)
         response.raise_for_status()
         log(f"Panel created successfully: {output_path}")
+        if already_exists:
+            return output_path
         panel_id = register_panel(params, resolution, output_path, session=session)
         return {
             "path": output_path,

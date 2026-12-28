@@ -1,7 +1,7 @@
 import requests
 from prefect import task
 from create_tiles.config import SERVICE_TILE_COMPRESS_URL
-from create_tiles.utils import parse_zxy_str, check_exists, log, get_session, close_session
+from create_tiles.utils import parse_zxy_str, log, get_session, close_session
 from create_tiles.flow_params import CreateTilesParams
 
 @task(tags=["all", "tile-compress"], retries=5, retry_delay_seconds=20)
@@ -14,9 +14,6 @@ def tile_compress_g(params: CreateTilesParams, z: int, gx: int, gy: int, tile_re
             log(f"  Compressing tile: {key} -> {input_path}")
             # 出力パスを生成（rawtiles -> tiles, .png -> .avif）
             output_path = input_path.replace("/rawtiles/", "/tiles/").replace(".png", ".avif")
-            if check_exists(output_path, session=session):
-                log(f"  Output already exists at {output_path}, skipping compression.")
-                continue
             tile_compress(
                 params,
                 input_path,

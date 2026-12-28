@@ -1,7 +1,7 @@
 import requests
 from prefect import task
 from create_tiles.config import SERVICE_TILE_MERGE_URL
-from create_tiles.utils import parse_zxy_str, check_exists, log, get_session, close_session
+from create_tiles.utils import parse_zxy_str, log, get_session, close_session
 from create_tiles.flow_params import CreateTilesParams
 
 @task(tags=["all", "tile-merge"], retries=5, retry_delay_seconds=20)
@@ -45,10 +45,6 @@ def tile_merge_g(params: CreateTilesParams, z: int, gx: int, gy: int, child_resu
                 # 子タイルが1つ以上あればマージ
                 if tiles_to_merge:
                     output_path = f"/images/rawtiles/{params.map_id}/{z}/{tx}/{ty}.png"
-                    if check_exists(output_path, session=session):
-                        log(f"  Output already exists at {output_path}, skipping merge.")
-                        merged_tiles[f"z{z}_x{tx}_y{ty}"] = output_path
-                        continue
                     tile_merge(
                         params,
                         tiles_to_merge,

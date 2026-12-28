@@ -27,7 +27,6 @@ class TileCutOrderTest(unittest.TestCase):
         with (
             patch('create_tiles.tasks.tile_cut_g.get_session'),
             patch('create_tiles.tasks.tile_cut_g.close_session'),
-            patch('create_tiles.tasks.tile_cut_g.check_exists', return_value=False),
             patch('create_tiles.tasks.tile_cut_g.tile_cut', side_effect=capture_cut),
             patch('create_tiles.tasks.tile_cut_g.map_tile_to_screen_coord',
                   side_effect=lambda params, x, y, z: (x * 10, y * 10)),
@@ -36,6 +35,15 @@ class TileCutOrderTest(unittest.TestCase):
             tile_cut_g.fn(params, 1, 0, [area_a, area_b], captures, estimates)
 
         self.assertEqual(tile_images, [['/a.png', '/b.png'], ['/a.png', '/b.png']])
+
+    def test_missing_alignment_is_not_silently_skipped(self):
+        params = SimpleNamespace()
+        with (
+            patch('create_tiles.tasks.tile_cut_g.get_session'),
+            patch('create_tiles.tasks.tile_cut_g.close_session'),
+        ):
+            with self.assertRaisesRegex(ValueError, 'Missing aligned coordinates'):
+                tile_cut_g.fn(params, 0, 0, [{'x': 1, 'y': 0}], [], [])
 
 
 if __name__ == '__main__':
