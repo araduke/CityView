@@ -16,6 +16,9 @@ TOP_N_MATCHES = 100
 SIFT_MAX_DISTANCE = 300.0
 PROXIMITY_REJECT_FACTOR = 3
 PROXIMITY_ZERO_FACTOR = 2
+MIN_GEOMETRIC_INLIERS = 8
+MIN_GEOMETRIC_INLIER_RATIO = 0.15
+MAX_GEOMETRIC_DEVIATION = 0.01
 
 
 def fetch_image(image_path):
@@ -78,9 +81,57 @@ def calculate_proximity_score(x, y, hint_x, hint_y, margin_avg):
     return score
 
 
+def estimate_translation(kp1, kp2, good_matches):
+    """Estimate a translation only when SIFT matches agree geometrically."""
+    if len(good_matches) < MIN_GEOMETRIC_INLIERS:
+        return None
+
+    target_points = np.float32(
+        [kp1[match.queryIdx].pt for match in good_matches]
+    ).reshape(-1, 1, 2)
+    reference_points = np.float32(
+        [kp2[match.trainIdx].pt for match in good_matches]
+    ).reshape(-1, 1, 2)
+
+    transform, inlier_mask = cv2.estimateAffinePartial2D(
+        target_points,
+        reference_points,
+        method=cv2.RANSAC,
+        ransacReprojThreshold=2.0,
+        maxIters=2000,
+        confidence=0.99,
+        refineIters=10,
+    )
+    if transform is None or inlier_mask is None:
+        return None
+
+    inlier_indexes = np.flatnonzero(inlier_mask.ravel())
+    inlier_count = len(inlier_indexes)
+    inlier_ratio = inlier_count / len(good_matches)
+    if (
+        inlier_count < MIN_GEOMETRIC_INLIERS
+        or inlier_ratio < MIN_GEOMETRIC_INLIER_RATIO
+        or np.max(np.abs(transform[:, :2] - np.eye(2))) > MAX_GEOMETRIC_DEVIATION
+    ):
+        return None
+
+    offsets = reference_points[inlier_indexes, 0] - target_points[inlier_indexes, 0]
+    dx, dy = np.median(offsets, axis=0)
+    mean_match_distance = np.mean(
+        [good_matches[index].distance for index in inlier_indexes]
+    )
+    return {
+        'dx': float(dx),
+        'dy': float(dy),
+        'inlier_count': inlier_count,
+        'inlier_ratio': inlier_ratio,
+        'mean_match_distance': float(mean_match_distance),
+    }
+
+
 def collect_sift_candidates(target_img, ref_img, ref_x, ref_y, hint_x, hint_y, margin_avg, source_id):
     """
-    1つの参照画像からSIFT候補を複数収集
+    1つの参照画像から幾何的に整合するSIFT候補を収集
     
     Args:
         target_img: 座標未知の画像
@@ -91,10 +142,8 @@ def collect_sift_candidates(target_img, ref_img, ref_x, ref_y, hint_x, hint_y, m
         source_id: デバッグ用の識別子
     
     Returns:
-        候補のリスト（辞書のリスト）
+        検証済み候補のリスト
     """
-    candidates = []
-    
     try:
         # 縮小する(0.125倍)
         # 予想として、シムトラのスクショのズレは標高などの影響を受けるため、キリの良い値になる
@@ -110,7 +159,7 @@ def collect_sift_candidates(target_img, ref_img, ref_x, ref_y, hint_x, hint_y, m
         kp1, des1 = sift.detectAndCompute(gray1, None)
         kp2, des2 = sift.detectAndCompute(gray2, None)
         
-        if des1 is None or des2 is None or len(kp1) < 4 or len(kp2) < 4:
+        if des1 is None or des2 is None or len(kp1) < MIN_GEOMETRIC_INLIERS or len(kp2) < MIN_GEOMETRIC_INLIERS:
             print(f"SIFT detection failed for {source_id}: insufficient keypoints", flush=True)
             return []
         
@@ -126,56 +175,49 @@ def collect_sift_candidates(target_img, ref_img, ref_x, ref_y, hint_x, hint_y, m
                 if m.distance < 0.7 * n.distance:
                     good_matches.append(m)
         
-        if len(good_matches) < 4:
+        if len(good_matches) < MIN_GEOMETRIC_INLIERS:
             print(f"SIFT matching failed for {source_id}: only {len(good_matches)} good matches", flush=True)
             return []
         
-        # 距離でソート（良い順）
-        good_matches.sort(key=lambda m: m.distance)
-        
-        # 上位TOP_N_MATCHESを処理
-        for match in good_matches[:TOP_N_MATCHES]:
-            # このマッチから座標を推定
-            pt1 = kp1[match.queryIdx].pt
-            pt2 = kp2[match.trainIdx].pt
-            
-            # 移動量を計算（縮小前の座標系に戻す）
-            dx = (pt2[0] - pt1[0]) * 8
-            dy = (pt2[1] - pt1[1]) * 8
-            
-            # 推定座標
-            estimated_x = ref_x + dx
-            estimated_y = ref_y + dy
-            
-            # SIFTスコア計算
-            sift_score = calculate_sift_score(match.distance)
-            
-            # 近さスコア計算
-            proximity_score = calculate_proximity_score(
-                estimated_x, estimated_y, hint_x, hint_y, margin_avg
-            )
-            
-            # 除外判定
-            if proximity_score is None:
-                continue
-            
-            # 総合スコア
-            total_score = sift_score + proximity_score
-            
-            # 候補に追加
-            candidates.append({
-                'x': int(estimated_x),
-                'y': int(estimated_y),
-                'sift_score': sift_score,
-                'proximity_score': proximity_score,
-                'total_score': total_score,
-                'raw_sift_distance': match.distance,
-                'raw_proximity': sqrt((estimated_x - hint_x)**2 + (estimated_y - hint_y)**2),
-                'source': f'sift:{source_id}'
-            })
-        
-        print(f"Collected {len(candidates)} candidates from {source_id}", flush=True)
-        return candidates
+        # 幾何的に整合するマッチ群だけを使い、単発の誤マッチを除外
+        translation = estimate_translation(kp1, kp2, good_matches)
+        if translation is None:
+            print(f"Geometric validation failed for {source_id}", flush=True)
+            return []
+
+        print(
+            f"Geometric inliers for {source_id}: "
+            f"{translation['inlier_count']}/{len(good_matches)}",
+            flush=True,
+        )
+
+        # インライア群の平行移動量から座標を推定
+        estimated_x = ref_x + translation['dx'] * 8
+        estimated_y = ref_y + translation['dy'] * 8
+        sift_score = calculate_sift_score(translation['mean_match_distance'])
+
+        # 近さスコア計算
+        proximity_score = calculate_proximity_score(
+            estimated_x, estimated_y, hint_x, hint_y, margin_avg
+        )
+        if proximity_score is None:
+            return []
+
+        # 一致点数も加味し、単一の良スコア特徴点が推定を支配しないようにする
+        consensus_score = min(translation['inlier_count'], TOP_N_MATCHES) / TOP_N_MATCHES
+        total_score = sift_score + proximity_score + translation['inlier_ratio'] + consensus_score
+        return [{
+            'x': int(round(estimated_x)),
+            'y': int(round(estimated_y)),
+            'sift_score': sift_score,
+            'proximity_score': proximity_score,
+            'total_score': total_score,
+            'inlier_count': translation['inlier_count'],
+            'inlier_ratio': translation['inlier_ratio'],
+            'raw_sift_distance': translation['mean_match_distance'],
+            'raw_proximity': sqrt((estimated_x - hint_x)**2 + (estimated_y - hint_y)**2),
+            'source': f'sift:{source_id}'
+        }]
         
     except Exception as e:
         print(f"SIFT candidate collection failed for {source_id}: {str(e)}", flush=True)
