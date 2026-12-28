@@ -97,23 +97,15 @@ def capture(params: CreateTilesParams, x: int, y: int, output_path: str, session
 
 def get_screenshot_by_tile(map_id: int, x: int, y: int, session: requests.Session):
     """ゲームタイル座標から既存のスクリーンショット情報を取得"""
-    url = f"{BACKEND_INTERNAL_URL}/api/screenshots/by-tile"
+    url = f"{BACKEND_INTERNAL_URL}/api/screenshots/by_tile"
     payload = {
         "map_id": map_id,
         "x": x,
         "y": y,
     }
-    try:
-        response = session.get(url, json=payload)
-        if response.status_code == 404:
-            log(f"Screenshot not found for map_id={map_id}, x={x}, y={y}")
-            return None
-        response.raise_for_status()
-        data = response.json() # nullable
-        return data
-    except requests.RequestException as e:
-        log(f"Error fetching screenshot by tile: {e}")
-        return None
+    response = session.get(url, params=payload)
+    response.raise_for_status()
+    return response.json()
 
 def register_screenshot(params: CreateTilesParams, x: int, y: int, screenshot_path: str, session: requests.Session):
     url = f"{BACKEND_INTERNAL_URL}/api/screenshots"

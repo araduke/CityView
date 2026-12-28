@@ -319,6 +319,23 @@ class InternalApp < Sinatra::Base
     { screenshot_id: screenshot_id.to_s }.to_json
   end
 
+  # 指定座標のスクリーンショット取得
+  get '/api/screenshots/by_tile' do
+    content_type :json
+    map_id = params['map_id']&.to_i
+    x = params['x']&.to_i
+    y = params['y']&.to_i
+    unless map_id && x && y
+      halt 400, { error: 'Missing required query parameters', details: 'map_id, x, y are required' }.to_json
+    end
+    screenshot = DB.find_screenshot_by_tile(map_id, x, y)
+    if screenshot
+      screenshot.to_json
+    else
+      nil.to_json
+    end
+  end
+
   # スクリーンショット取得
   get '/api/screenshots/:id' do
     content_type :json
@@ -349,23 +366,6 @@ class InternalApp < Sinatra::Base
     )
 
     { status: 'ok' }.to_json
-  end
-
-  # 指定座標のスクリーンショット取得
-  get '/api/screenshots/by_tile' do
-    content_type :json
-    map_id = params['map_id']&.to_i
-    x = params['x']&.to_i
-    y = params['y']&.to_i
-    unless map_id && x && y
-      halt 400, { error: 'Missing required query parameters', details: 'map_id, x, y are required' }.to_json
-    end
-    screenshot = DB.find_screenshot_by_tile(map_id, x, y)
-    if screenshot
-      screenshot.to_json
-    else
-      nil.to_json
-    end
   end
 
   # パネル作成
