@@ -5,7 +5,7 @@ import requests
 import os
 import gc
 from math import sqrt
-from relative_match import match_relative
+from relative_match import match_relative_candidates, pixels_match
 
 app = Flask(__name__)
 
@@ -400,13 +400,36 @@ def match():
             return jsonify({'error': 'Shift limits must be nonnegative'}), 400
         reference = fetch_image(reference_path)
         target = fetch_image(target_path)
-        result = match_relative(reference, target, hint_x, hint_y, max_shift_x, max_shift_y)
-        print(f"Relative match {reference_path} -> {target_path}: {result}", flush=True)
-        return jsonify({'match': result})
+        results = match_relative_candidates(reference, target, hint_x, hint_y, max_shift_x, max_shift_y)
+        print(f"Relative matches {reference_path} -> {target_path}: {results}", flush=True)
+        return jsonify({'matches': results})
     except KeyError as e:
         return jsonify({'error': f'Missing parameter: {e.args[0]}'}), 400
     except Exception as e:
         app.logger.exception("Relative matching failed")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/verify', methods=['POST'])
+def verify():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Invalid JSON'}), 400
+    try:
+        reference_path = data['reference_path']
+        target_path = data['target_path']
+        dx, dy = data['x'], data['y']
+        if not isinstance(reference_path, str) or not reference_path or not isinstance(target_path, str) or not target_path:
+            return jsonify({'error': 'Image paths must be nonempty strings'}), 400
+        if type(dx) is not int or type(dy) is not int:
+            return jsonify({'error': 'Offsets must be integers'}), 400
+        reference = fetch_image(reference_path)
+        target = fetch_image(target_path)
+        return jsonify({'matches': pixels_match(reference, target, dx, dy)})
+    except KeyError as e:
+        return jsonify({'error': f'Missing parameter: {e.args[0]}'}), 400
+    except Exception as e:
+        app.logger.exception("Overlap verification failed")
         return jsonify({'error': str(e)}), 500
 
 

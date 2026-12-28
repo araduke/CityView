@@ -1,7 +1,7 @@
 import requests
 from prefect import task
 
-from create_tiles.alignment_graph import align_components, discard_disproved_edges, essential_bridges
+from create_tiles.alignment_graph import place_images
 from create_tiles.config import SERVICE_ESTIMATE_URL, STORAGE_URL
 from create_tiles.tasks.capture_g import capture
 from create_tiles.tasks.estimate_g import register_estimated_coords
@@ -30,11 +30,25 @@ def match_pair(params, first, second, captures, session):
     }
     response = session.post(f'{SERVICE_ESTIMATE_URL}/match', json=payload, timeout=180)
     response.raise_for_status()
-    result = response.json()['match']
-    if result is None:
-        print(f"Ambiguous screenshot match: {first} -> {second}", flush=True)
-        return None
-    return (first, second, result['x'], result['y'])
+    results = response.json()['matches']
+    if not results:
+        print(f"No verified screenshot match: {first} -> {second}", flush=True)
+    return [(first, second, result['x'], result['y']) for result in results]
+
+
+def verify_pair(first, second, dx, dy, captures, session):
+    payload = {
+        'reference_path': captures[first]['path'],
+        'target_path': captures[second]['path'],
+        'x': dx,
+        'y': dy,
+    }
+    response = session.post(f'{SERVICE_ESTIMATE_URL}/verify', json=payload, timeout=180)
+    response.raise_for_status()
+    result = response.json()['matches']
+    if not isinstance(result, bool):
+        raise ValueError(f"Expected overlapping screenshots: {first}, {second}")
+    return result
 
 
 def capture_dict(capture_results):
@@ -59,16 +73,23 @@ def match_group(params, pairs, capture_results):
     with requests.Session() as session:
         return [
             edge for first, second in pairs
-            if (edge := match_pair(params, first, second, captures, session)) is not None
+            for edge in match_pair(params, first, second, captures, session)
         ]
 
 
 def bridge_candidates(first, second, existing, params):
     candidates = []
+    radius = max(1, params.delta // 4)
+    offsets = [(0, 0), (1, 0), (0, 1), (-1, 0), (0, -1)]
+    offsets.extend(
+        (dx * distance, dy * distance)
+        for distance in (radius, radius * 2)
+        for dx, dy in ((1, 0), (0, 1), (-1, 0), (0, -1))
+    )
     for numerator in (1, 2, 3):
         x = (first[0] * (4 - numerator) + second[0] * numerator) // 4
         y = (first[1] * (4 - numerator) + second[1] * numerator) // 4
-        for offset_x, offset_y in ((0, 0), (1, 0), (0, 1), (-1, 0), (0, -1)):
+        for offset_x, offset_y in offsets:
             candidate = (x + offset_x, y + offset_y)
             if (
                 0 <= candidate[0] < params.map_size.x
@@ -80,30 +101,6 @@ def bridge_candidates(first, second, existing, params):
     return candidates
 
 
-def closest_pair(params, components):
-    points = []
-    for index, component in enumerate(components):
-        for node in component:
-            x, y = game_tile_to_screen_lefttop_coord(params, *node)
-            points.append((x, y, node, index))
-    points.sort()
-    best = None
-    for index, (ax, ay, first, component) in enumerate(points):
-        for other in range(index + 1, len(points)):
-            bx, by, second, other_component = points[other]
-            if best is not None and (bx - ax) ** 2 > best[0]:
-                break
-            if component == other_component:
-                continue
-            a, b = sorted((first, second))
-            candidate = ((bx - ax) ** 2 + (by - ay) ** 2, a, b)
-            if best is None or candidate < best:
-                best = candidate
-    if best is None:
-        raise ValueError("Cannot find screenshots from different alignment components")
-    return best[1], best[2]
-
-
 def solve_alignment(params, captures, edges, session, capture_extra):
     original_nodes = set(captures)
     if not original_nodes:
@@ -112,30 +109,39 @@ def solve_alignment(params, captures, edges, session, capture_extra):
     if anchor not in original_nodes:
         raise ValueError("Alignment requires the (0, 0) anchor screenshot")
 
+    start = min(original_nodes, key=lambda node: (
+        (node[0] * 2 - params.map_size.x + 1) ** 2
+        + (node[1] * 2 - params.map_size.y + 1) ** 2,
+        node,
+    ))
     max_extra = max(4, len(original_nodes) * 4)
     attempted = set(captures)
     for attempt in range(max_extra + 1):
-        edges = discard_disproved_edges(captures, edges)
-        positions, components, conflicts = align_components(captures, edges)
-        bridges = essential_bridges(captures, edges, original_nodes) if len(components) == 1 else []
-        if not conflicts and len(components) == 1 and not bridges:
-            anchor_x, anchor_y = positions[anchor]
+        hints = {
+            node: game_tile_to_screen_lefttop_coord(params, *node)
+            for node in captures
+        }
+        positions, conflict = place_images(
+            captures, edges, hints,
+            (params.capture.image_width, params.capture.image_height),
+            lambda first, second, dx, dy: verify_pair(
+                first, second, dx, dy, captures, session
+            ),
+            max_attempts=max(1000, len(captures) * 128),
+            start=start,
+        )
+        if positions is not None:
             return {
                 f'x{x}_y{y}': {
-                    'x': positions[(x, y)][0] - anchor_x,
-                    'y': positions[(x, y)][1] - anchor_y,
+                    'x': positions[(x, y)][0],
+                    'y': positions[(x, y)][1],
                 }
                 for x, y in original_nodes
             }
 
         if attempt == max_extra:
             break
-        if conflicts:
-            first, second = conflicts[0]
-        elif bridges:
-            first, second = bridges[0]
-        else:
-            first, second = closest_pair(params, components)
+        first, second = sorted(conflict)
         candidates = bridge_candidates(first, second, attempted, params)
         if not candidates:
             raise ValueError(f"Unable to resolve screenshot alignment between {first} and {second}")
@@ -149,9 +155,16 @@ def solve_alignment(params, captures, edges, session, capture_extra):
         for node in sorted(captures):
             if not can_overlap(params, node, extra):
                 continue
-            edge = match_pair(params, node, extra, trial_captures, session)
-            if edge is not None:
-                new_edges.append(edge)
+            new_edges.extend(match_pair(params, node, extra, trial_captures, session))
+        if not new_edges:
+            for node in sorted(captures):
+                if not can_overlap(params, node, extra):
+                    continue
+                ax, ay = game_tile_to_screen_lefttop_coord(params, *node)
+                bx, by = game_tile_to_screen_lefttop_coord(params, *extra)
+                if verify_pair(node, extra, bx - ax, by - ay, trial_captures, session):
+                    new_edges.append((node, extra, bx - ax, by - ay))
+                    break
         if new_edges:
             captures[extra] = trial_captures[extra]
             edges.extend(new_edges)
