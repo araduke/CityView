@@ -127,8 +127,7 @@ def cut_tile():
                 img_y = img_info.get('y')
                 
                 if not all([img_path, img_x is not None, img_y is not None]):
-                    logger.warning(f"画像情報が不完全: {img_info}")
-                    continue
+                    raise ValueError(f"画像情報が不完全: {img_info}")
                 
                 # 画像をダウンロード
                 logger.info(f"画像ダウンロード: {img_path}")
@@ -185,12 +184,12 @@ def cut_tile():
                 processed_images += 1
                 
             except Exception as e:
-                logger.warning(f"画像処理中にエラー: {img_info}, エラー: {str(e)}", exc_info=True)
+                logger.error(f"画像処理中にエラー: {img_info}, エラー: {str(e)}", exc_info=True)
                 if overlap_img is not None:
                     overlap_img.close()
                 if img is not None:
                     img.close()
-                continue
+                raise
         
         logger.info(f"処理した画像数: {processed_images}/{len(images)}")
         
