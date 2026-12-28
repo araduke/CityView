@@ -179,13 +179,16 @@ module ServiceCapture
         config.pakset_name,
         "-load",
         config.save_data_name,
-        "-pause",
         "-fullscreen",
         "-singleuser",
         "-nomidi",
         "-nosound",
       ]
-      args.concat(["-mcp-port", @mcp_port.to_s]) if enable_mcp
+      if enable_mcp
+        args.concat(["-mcp-port", @mcp_port.to_s])
+      else
+        args << "-pause"
+      end
 
       env = {
         "DISPLAY" => @display
@@ -271,20 +274,20 @@ module ServiceCapture
     end
 
     def stabilize_mcp_display!
-      @mcp_client.run_squirrel!(<<~SQUIRREL)
+      state = @mcp_client.run_squirrel!(<<~SQUIRREL)
         gui.close_all_windows();
-        if (debug.is_paused()) {
-          debug.pause();
-        }
-        return "ready";
+        return debug.is_paused() ? "paused" : "running";
       SQUIRREL
+      raise ServiceCapture::Errors::McpError, "Simutrans was paused before display stabilization" unless state == "running"
+
       sleep 0.5
-      @mcp_client.run_squirrel!(<<~SQUIRREL)
+      state = @mcp_client.run_squirrel!(<<~SQUIRREL)
         if (!debug.is_paused()) {
           debug.pause();
         }
-        return "paused";
+        return debug.is_paused() ? "paused" : "running";
       SQUIRREL
+      raise ServiceCapture::Errors::McpError, "Simutrans could not be paused after display stabilization" unless state == "paused"
     end
 
     def spawn_xvfb(width, height)
