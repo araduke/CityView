@@ -96,7 +96,12 @@ def parse_zxy_str(zxy_str: str) -> tuple[int, int, int]:
 def check_exists(output_path: str, session: requests.Session) -> bool:
     url = f"{STORAGE_URL}{output_path}"
     response = session.head(url)
-    return response.status_code == 200
+    if response.status_code == 404:
+        return False
+    response.raise_for_status()
+    if response.status_code != 200:
+        raise requests.HTTPError(f"Unexpected storage status {response.status_code} for {url}")
+    return True
 
 def log(*args):
     print(*args, file=sys.stdout, flush=True)

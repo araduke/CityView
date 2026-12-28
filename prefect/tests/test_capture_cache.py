@@ -1,7 +1,10 @@
 import unittest
 from unittest.mock import Mock
 
+import requests
+
 from create_tiles.tasks.capture_g import get_screenshot_by_tile
+from create_tiles.utils import check_exists
 
 
 class ScreenshotCacheTest(unittest.TestCase):
@@ -14,6 +17,13 @@ class ScreenshotCacheTest(unittest.TestCase):
             params={'map_id': 7, 'x': 3, 'y': 5},
         )
         session.get.return_value.raise_for_status.assert_called_once()
+
+    def test_storage_errors_are_not_treated_as_missing_screenshots(self):
+        session = Mock()
+        session.head.return_value.status_code = 503
+        session.head.return_value.raise_for_status.side_effect = requests.HTTPError('unavailable')
+        with self.assertRaises(requests.HTTPError):
+            check_exists('/images/screenshots/7/x3_y5.png', session)
 
 
 if __name__ == '__main__':
