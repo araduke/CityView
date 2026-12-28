@@ -21,6 +21,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # アプリケーションコードをコピー
 COPY app.py .
+COPY relative_match.py .
 
 EXPOSE 5001
 
