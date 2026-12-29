@@ -9,6 +9,8 @@ require_relative 'prefect'
 require_relative 'storage'
 require_relative 'helpers'
 require_relative 'job_monitor'
+require_relative 'vehicle_coordinates'
+require_relative 'vehicle_gateway'
 
 # DB接続初期化
 DB.connect!
@@ -23,6 +25,21 @@ JobMonitor.start!
 class MainApp < Sinatra::Base
   set :show_exceptions, false
   set :raise_errors, false
+
+  configure do
+    map_id = ENV.fetch('SIMUTRANS_CITYVIEW_MAP_ID', '').strip
+    parsed_map_id = map_id.empty? ? nil : Integer(map_id, 10)
+    raise ArgumentError, 'SIMUTRANS_CITYVIEW_MAP_ID must be non-negative' if parsed_map_id&.negative?
+
+    gateway_url = ENV.fetch('SIMUTRANS_GATEWAY_URL', '').strip.sub(%r{/+\z}, '')
+    VehicleGateway.new(base_url: gateway_url) unless gateway_url.empty?
+    set :vehicle_gateway_url, gateway_url
+    set :vehicle_map_id, parsed_map_id
+    tile_size = Integer(ENV.fetch('TILE_SIZE', '512'), 10)
+    raise ArgumentError, 'TILE_SIZE must be positive' unless tile_size.positive?
+
+    set :tile_size, tile_size
+  end
 
   error do
     content_type :json
@@ -48,10 +65,40 @@ class MainApp < Sinatra::Base
     maps = DB.list_maps(status: 'completed')
     response = maps.map do |map|
       panels = DB.list_panels_by_map_id(map[:id])
-      Helpers.format_public_map_response(map, panels)
+      vehicle_tracking_enabled =
+        !settings.vehicle_gateway_url.empty? && settings.vehicle_map_id == map[:id]
+      vehicle_coordinates = if vehicle_tracking_enabled
+        VehicleCoordinates.for_map(map, tile_size: settings.tile_size)
+      end
+      Helpers.format_public_map_response(
+        map,
+        panels,
+        vehicle_tracking_enabled: vehicle_tracking_enabled,
+        vehicle_coordinates: vehicle_coordinates
+      )
     end
     
     response.to_json
+  end
+
+  get '/api/maps/:id/vehicles' do
+    content_type :json
+    headers 'Cache-Control' => 'no-store'
+    map_id = Integer(params[:id], 10, exception: false)
+    halt 404, { error: 'Map not found' }.to_json unless
+      map_id && map_id == settings.vehicle_map_id
+
+    map = DB.find_map(map_id)
+    halt 404, { error: 'Map not found' }.to_json unless map && map[:status] == 'completed'
+    halt 503, { error: 'Vehicle gateway is not configured' }.to_json if settings.vehicle_gateway_url.empty?
+
+    begin
+      VehicleGateway.new(base_url: settings.vehicle_gateway_url).fetch.to_json
+    rescue VehicleGateway::Unavailable, ArgumentError => e
+      warn "[/api/maps/#{map_id}/vehicles] unavailable msg=#{e.message}"
+      status 503
+      { error: 'Vehicle data unavailable' }.to_json
+    end
   end
 end
 
@@ -129,11 +176,26 @@ class AdminApp < Sinatra::Base
     unless missing_capture_fields.empty?
       halt 400, { error: 'Missing capture fields', details: missing_capture_fields }.to_json
     end
+    unless %w[margin_width margin_height].all? { |field| request_body['capture'][field].is_a?(Integer) }
+      halt 400, { error: 'Invalid capture fields', details: 'margin_width and margin_height must be integers' }.to_json
+    end
 
     # zoom_levelのバリデーション
     valid_zoom_levels = %w[one_eighth quarter half normal double]
     unless valid_zoom_levels.include?(request_body['zoom_level'])
       halt 400, { error: 'Invalid zoom_level', details: "Must be one of: #{valid_zoom_levels.join(', ')}" }.to_json
+    end
+
+    begin
+      vehicle_coordinates = VehicleCoordinates.for_capture(
+        paksize: request_body['paksize'],
+        zoom_level: request_body['zoom_level'],
+        map_size: request_body['map_size'],
+        capture: request_body['capture'],
+        tile_size: Integer(ENV.fetch('TILE_SIZE', '512'), 10)
+      )
+    rescue KeyError, ArgumentError, TypeError => e
+      halt 400, { error: 'Invalid coordinate parameters', details: e.message }.to_json
     end
 
     # qualityのバリデーション("lossless" or 0-100の整数)
@@ -156,6 +218,10 @@ class AdminApp < Sinatra::Base
       map_size_x: request_body.dig('map_size', 'x'),
       map_size_y: request_body.dig('map_size', 'y'),
       zoom_level: request_body['zoom_level'],
+      capture_margin_width: request_body.dig('capture', 'margin_width'),
+      capture_margin_height: request_body.dig('capture', 'margin_height'),
+      coordinate_tile_size: vehicle_coordinates[:tile_size],
+      coordinate_max_zoom: vehicle_coordinates[:max_zoom],
       status: 'processing',
     )
 

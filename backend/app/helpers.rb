@@ -51,9 +51,11 @@ module Helpers
   # レスポンス整形（公開用 - ポート8000）
   # ========================================
 
-  def self.format_public_map_response(map, panels)
+  def self.format_public_map_response(map, panels, vehicle_tracking_enabled: false, vehicle_coordinates: nil)
     {
       map_id: map[:id],
+      vehicle_tracking_enabled: vehicle_tracking_enabled,
+      vehicle_coordinates: vehicle_coordinates,
       name: map[:name],
       status: map[:status],
       description: map[:description],

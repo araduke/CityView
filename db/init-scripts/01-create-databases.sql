@@ -34,6 +34,10 @@ CREATE TABLE maps (
     map_size_y INTEGER NOT NULL
         CHECK (map_size_y > 0),
     zoom_level zoom_level NOT NULL,
+    capture_margin_width INTEGER,
+    capture_margin_height INTEGER,
+    coordinate_tile_size INTEGER,
+    coordinate_max_zoom INTEGER,
     status map_status NOT NULL,
     sort_order INTEGER NOT NULL DEFAULT 0,
     -- マップを生成し終わって後悔した日時(nullable)

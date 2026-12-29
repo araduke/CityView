@@ -7,6 +7,10 @@ module DB
     database_url = ENV['DATABASE_URL'] || 'postgres://postgres@db:5432/app'
     @db = Sequel.connect(database_url)
     @db.extension :pg_enum
+    @db.run 'ALTER TABLE maps ADD COLUMN IF NOT EXISTS capture_margin_width INTEGER'
+    @db.run 'ALTER TABLE maps ADD COLUMN IF NOT EXISTS capture_margin_height INTEGER'
+    @db.run 'ALTER TABLE maps ADD COLUMN IF NOT EXISTS coordinate_tile_size INTEGER'
+    @db.run 'ALTER TABLE maps ADD COLUMN IF NOT EXISTS coordinate_max_zoom INTEGER'
   end
 
   def self.connection
@@ -29,6 +33,10 @@ module DB
     map_size_x:,
     map_size_y:,
     zoom_level:,
+    capture_margin_width:,
+    capture_margin_height:,
+    coordinate_tile_size:,
+    coordinate_max_zoom:,
     status: 'processing'
   )
     @db[:maps].insert(
@@ -43,6 +51,10 @@ module DB
       map_size_x: map_size_x,
       map_size_y: map_size_y,
       zoom_level: zoom_level,
+      capture_margin_width: capture_margin_width,
+      capture_margin_height: capture_margin_height,
+      coordinate_tile_size: coordinate_tile_size,
+      coordinate_max_zoom: coordinate_max_zoom,
       status: status,
       sort_order: @db[:maps].max(:sort_order).to_i + 1,
       created_at: Time.now

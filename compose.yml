@@ -43,6 +43,9 @@ services:
       DATABASE_URL: postgres://postgres@db:5432/app
       PREFECT_API_URL: http://prefect-server:4200/api
       STORAGE_URL: http://storage
+      SIMUTRANS_GATEWAY_URL: ${SIMUTRANS_GATEWAY_URL:-}
+      SIMUTRANS_CITYVIEW_MAP_ID: ${SIMUTRANS_CITYVIEW_MAP_ID:-}
+      TILE_SIZE: ${TILE_SIZE:-512}
       TZ: ${TZ:-Asia/Tokyo}
     ports:
       - "8000:8000" # メイン

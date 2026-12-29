@@ -42,6 +42,94 @@
             top: 10px;
             right: 10px;
             z-index: 1000;
+            display: flex;
+            align-items: flex-start;
+            gap: 6px;
+        }
+
+        .vehicle-filter {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            padding: 8px 10px;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.95);
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+            color: #374151;
+            font-size: 13px;
+            font-weight: 500;
+        }
+
+        .vehicle-marker {
+            pointer-events: none;
+            color: white;
+            font-family: Arial, sans-serif;
+        }
+
+        .vehicle-card {
+            box-sizing: border-box;
+            width: max-content;
+            min-width: 106px;
+            max-width: 330px;
+            padding: 7px 10px 0;
+            border-radius: 9px 9px 0 0;
+            background: rgba(66, 66, 66, 0.92);
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+            overflow: visible;
+        }
+
+        .vehicle-title {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
+            font-size: 18px;
+            line-height: 22px;
+        }
+
+        .vehicle-icon {
+            display: inline-flex;
+            flex: 0 0 24px;
+            width: 24px;
+            height: 22px;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .vehicle-icon svg {
+            width: 24px;
+            height: 22px;
+            fill: currentColor;
+        }
+
+        .vehicle-name,
+        .vehicle-detail {
+            display: block;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .vehicle-name {
+            max-width: 278px;
+        }
+
+        .vehicle-detail {
+            max-width: 310px;
+            font-size: 12px;
+            line-height: 16px;
+        }
+
+        .vehicle-loading-track {
+            width: auto;
+            height: 5px;
+            margin: 5px -10px 0;
+            overflow: visible;
+        }
+
+        .vehicle-loading-fill {
+            height: 100%;
+            background: #00e83b;
         }
         
         .maplibregl-ctrl-compass {
@@ -122,6 +210,14 @@
 <body>
     <div id="app">
         <div class="controls">
+            <label
+                v-if="currentMap && currentMap.vehicle_tracking_enabled"
+                class="vehicle-filter"
+            >
+                <input v-model="vehiclesVisible" type="checkbox">
+                編成
+            </label>
+
             <!-- Collapsed: Toggle Button -->
             <button
                 v-if="!menuOpen"
@@ -240,7 +336,13 @@
                     modalOpen: false,
                     modalImageSrc: '',
                     modalImageAlt: '',
-                    currentPanel: null
+                    currentPanel: null,
+                    vehiclesVisible: true,
+                    vehicleMarkers: [],
+                    vehiclePolling: null,
+                    vehiclePollingGeneration: 0,
+                    vehicleRequestInProgress: false,
+                    vehicleUnavailable: false
                 };
             },
             computed: {
@@ -252,6 +354,17 @@
                 await this.fetchMaps();
                 this.parseUrlParams();
                 this.initMap();
+                this.startVehicleUpdates();
+            },
+            beforeUnmount() {
+                this.stopVehicleUpdates();
+                if (this.map) this.map.remove();
+            },
+            watch: {
+                vehiclesVisible(visible) {
+                    if (visible) this.startVehicleUpdates();
+                    else this.stopVehicleUpdates();
+                }
             },
             methods: {
                 async fetchMaps() {
@@ -395,11 +508,170 @@
                 },
                 
                 changeSaveData() {
+                    this.stopVehicleUpdates();
                     if (this.map) {
                         this.map.remove();
+                        this.map = null;
                     }
                     this.initMap();
+                    this.startVehicleUpdates();
                     this.updateUrl();
+                },
+
+                startVehicleUpdates() {
+                    this.stopVehicleUpdates();
+                    this.vehicleUnavailable = false;
+                    if (
+                        !this.vehiclesVisible ||
+                        !this.map ||
+                        !this.currentMap?.vehicle_tracking_enabled
+                    ) {
+                        return;
+                    }
+
+                    const generation = this.vehiclePollingGeneration;
+                    const mapId = this.selectedMapId;
+                    this.fetchVehicles(generation, mapId);
+                    this.vehiclePolling = setInterval(() => {
+                        this.fetchVehicles(generation, mapId);
+                    }, 1000);
+                },
+
+                stopVehicleUpdates() {
+                    this.vehiclePollingGeneration += 1;
+                    if (this.vehiclePolling) {
+                        clearInterval(this.vehiclePolling);
+                        this.vehiclePolling = null;
+                    }
+                    this.clearVehicleMarkers();
+                },
+
+                async fetchVehicles(generation, mapId) {
+                    if (this.vehicleRequestInProgress) return;
+                    this.vehicleRequestInProgress = true;
+                    try {
+                        const response = await fetch(`/api/maps/${mapId}/vehicles`, {
+                            cache: 'no-store'
+                        });
+                        if (!response.ok) {
+                            throw new Error(`Vehicle API returned ${response.status}`);
+                        }
+                        const snapshot = await response.json();
+                        if (generation !== this.vehiclePollingGeneration) return;
+                        if (!Array.isArray(snapshot.vehicles)) {
+                            throw new Error('Vehicle API returned an invalid snapshot');
+                        }
+                        this.vehicleUnavailable = false;
+                        this.updateVehicleMarkers(snapshot.vehicles);
+                    } catch (error) {
+                        if (generation === this.vehiclePollingGeneration) {
+                            this.clearVehicleMarkers();
+                            if (!this.vehicleUnavailable) {
+                                console.warn('Vehicle markers are unavailable:', error);
+                            }
+                            this.vehicleUnavailable = true;
+                        }
+                    } finally {
+                        this.vehicleRequestInProgress = false;
+                    }
+                },
+
+                vehicleLngLat(vehicle) {
+                    const transform = this.currentMap.vehicle_coordinates;
+                    const adjustedPaksize = transform.adjusted_paksize;
+                    const imageX =
+                        Math.floor(adjustedPaksize / 2) * (vehicle.x - vehicle.y) +
+                        transform.image_origin_x;
+                    const imageY =
+                        Math.floor(adjustedPaksize / 4) * (vehicle.x + vehicle.y) +
+                        transform.image_origin_y;
+                    const worldPixels = transform.tile_size * 2 ** transform.max_zoom;
+                    const normalizedX = imageX / worldPixels;
+                    const normalizedY = imageY / worldPixels;
+                    const longitude = normalizedX * 360 - 180;
+                    const latitude = Math.atan(Math.sinh(
+                        Math.PI * (1 - 2 * normalizedY)
+                    )) * 180 / Math.PI;
+                    return [longitude, latitude];
+                },
+
+                createVehicleMarker() {
+                    const element = document.createElement('div');
+                    element.className = 'vehicle-marker';
+                    const card = document.createElement('div');
+                    card.className = 'vehicle-card';
+                    const title = document.createElement('div');
+                    title.className = 'vehicle-title';
+                    const icon = document.createElement('span');
+                    icon.className = 'vehicle-icon';
+                    const name = document.createElement('span');
+                    name.className = 'vehicle-name';
+                    title.append(icon, name);
+                    const line = document.createElement('span');
+                    line.className = 'vehicle-detail vehicle-line';
+                    const owner = document.createElement('span');
+                    owner.className = 'vehicle-detail vehicle-owner';
+                    const loadingTrack = document.createElement('div');
+                    loadingTrack.className = 'vehicle-loading-track';
+                    const loadingFill = document.createElement('div');
+                    loadingFill.className = 'vehicle-loading-fill';
+                    loadingTrack.appendChild(loadingFill);
+                    card.append(title, line, owner, loadingTrack);
+                    element.appendChild(card);
+
+                    const marker = new maplibregl.Marker({
+                        element,
+                        anchor: 'bottom-left'
+                    });
+                    return { marker, icon, name, line, owner, loadingFill };
+                },
+
+                vehicleIcon(waytype) {
+                    const paths = {
+                        0: '<path d="M5 4h14l2 5v10h-2v-2H5v2H3V9l2-5zm1.5 2-1 3h13l-1-3h-11zM7 12a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm10 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/>',
+                        1: '<path d="M5 3h14l2 5v11h-2v-2H5v2H3V8l2-5zm1.4 2L5.3 8h13.4l-1.1-3H6.4zM6 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm12 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/>',
+                        2: '<path d="M5 3h14v12l-2 3v3h-2v-3H9v3H7v-3l-2-3V3zm2 2v6h10V5H7zm1 8a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm8 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/>',
+                        3: '<path d="M3 15h18l-2 5H6l-3-5zm4-2V5l5-3 5 3v8h-2V8H9v5H7zm4-8v2h2V5l-1-.6L11 5z"/>',
+                        5: '<path d="M5 5h14v10l-2 3v3h-2v-3H9v3H7v-3l-2-3V5zm2 2v4h10V7H7zm1 6a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm8 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM11 2h2v2h-2z"/>',
+                        6: '<path d="M5 4h14v11l-2 3v3h-2v-3H9v3H7v-3l-2-3V4zm2 2v5h10V6H7zm1 7a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm8 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/>',
+                        7: '<path d="M8 3h8v2h-2v2h4v8l-2 3v3h-2v-3h-4v3H8v-3l-2-3V9h4V7H8V5h2V3h4v2h-4V3zm0 8v3h8v-3H8zm1 5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm6 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/>',
+                        8: '<path d="M5 3h14v12l-2 3v3h-2v-3H9v3H7v-3l-2-3V3zm2 2v6h10V5H7zm1 8a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm8 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/>',
+                        16: '<path d="m21 16-8-5V5a2 2 0 0 0-4 0v6l-8 5v2l8-2v4l-2 1v1l4-1 4 1v-1l-2-1v-4l8 2v-2z"/>'
+                    };
+                    const path = paths[waytype] || paths[0];
+                    return `<svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg>`;
+                },
+
+                updateVehicleMarkers(vehicles) {
+                    const transform = this.currentMap?.vehicle_coordinates;
+                    if (!transform) {
+                        this.clearVehicleMarkers();
+                        return;
+                    }
+
+                    vehicles.forEach((vehicle, index) => {
+                        let entry = this.vehicleMarkers[index];
+                        if (!entry) {
+                            entry = this.createVehicleMarker();
+                            this.vehicleMarkers.push(entry);
+                            entry.marker.addTo(this.map);
+                        }
+                        entry.icon.innerHTML = this.vehicleIcon(vehicle.waytype);
+                        entry.name.textContent = vehicle.name;
+                        entry.line.textContent = vehicle.line_name || '';
+                        entry.owner.textContent = vehicle.owner_name;
+                        entry.loadingFill.style.width = `${Math.max(0, vehicle.loading_percent)}%`;
+                        entry.marker.setLngLat(this.vehicleLngLat(vehicle));
+                    });
+
+                    while (this.vehicleMarkers.length > vehicles.length) {
+                        this.vehicleMarkers.pop().marker.remove();
+                    }
+                },
+
+                clearVehicleMarkers() {
+                    this.vehicleMarkers.forEach(entry => entry.marker.remove());
+                    this.vehicleMarkers = [];
                 },
                 
                 copyShareLink() {

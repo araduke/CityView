@@ -91,6 +91,10 @@ GPUは必要ありません。
 
 `.env`ファイルでは、タイムゾーンやCloudflare Tunnelのトークン設定の他に、以下のような設定があります。
 
+- `SIMUTRANS_GATEWAY_URL` / `SIMUTRANS_CITYVIEW_MAP_ID`
+  - 編成マーカーを表示する場合に設定します。Gateway URLには`/v1/vehicles`を除いたベースURLを指定し、mapIdには編成を重ねるCityViewマップのIDを指定してください。設定した1つのmapIdだけに、交通方式アイコン・編成名・路線名・会社名・積載率バーを表示します。チェックを外すと全編成マーカーを非表示にできます。
+  - GatewayへはBackendコンテナから接続します。別ComposeのGatewayを使う場合は、BackendがGatewayのDockerネットワークに参加し、Gatewayのサービス名を名前解決できるようにしてください。
+  - マップ一覧APIで座標変換用の撮影設定も保持します。既存マップは標準の撮影設定（推奨DELTA、糊代5%）として扱われるため、異なる設定で作成したマップでは位置がずれることがあります。
 - TILE_SIZE
   - 地図タイルの1辺のピクセル数を指定します。512から変更する必要はあまり無いと思います。
 - SERVICE_CAPTURE_REPLICAS
